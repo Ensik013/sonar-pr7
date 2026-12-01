@@ -1,131 +1,121 @@
-"""Калькулятор кредиту (версія ДО виправлень).
+"""Калькулятор кредиту (версія ПІСЛЯ виправлень).
 
-Код навмисно містить проблеми якості для практичної роботи №7:
-невикористані змінні та параметри, дублювання, магічні числа,
-функцію з високою складністю та потенційні баги.
+Рахує щомісячний ануїтетний платіж, переплату, графік погашення
+та попереднє рішення банку щодо видачі кредиту.
 """
-import math
-import os
+
+MONTHS_IN_YEAR = 12
+PERCENT = 100
+MIN_AGE = 18
+MAX_AGE = 70
+MAX_LOAD_RATIO = 0.4
+MAX_LOAD_RATIO_WITH_GUARANTOR = 0.5
+BAD_HISTORY_MAX_AMOUNT = 10000
+BAD_HISTORY_MIN_INCOME = 20000
+NO_HISTORY_MAX_AMOUNT = 50000
+
+APPROVED = "Схвалено"
+APPROVED_WITH_GUARANTOR = "Схвалено з поручителем"
+REJECTED = "Відмовлено"
+INVALID_DATA = "Помилка: некоректні дані"
+
+
+def validate(amount, rate, months):
+    """Перевіряє вхідні дані, інакше кидає ValueError."""
+    if amount <= 0 or rate < 0 or months <= 0:
+        raise ValueError(INVALID_DATA)
+
+
+def monthly_rate(rate):
+    """Переводить річну ставку у % в місячну частку."""
+    return rate / PERCENT / MONTHS_IN_YEAR
 
 
 def calc_payment(amount, rate, months):
-    unused_total = 0
-    tmp = amount * 2
-    r = rate / 100 / 12
-    payment = amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
-    return payment
+    """Щомісячний ануїтетний платіж (з перевіркою ставки 0 %)."""
+    validate(amount, rate, months)
+    r = monthly_rate(rate)
+    if r == 0:
+        return amount / months
+    growth = (1 + r) ** months
+    return amount * r * growth / (growth - 1)
 
 
 def calc_overpayment(amount, rate, months):
-    # дубльований розрахунок щомісячного платежу
-    r = rate / 100 / 12
-    payment = amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
-    total = payment * months
-    return total - amount
+    """Переплата за весь термін кредиту."""
+    return calc_payment(amount, rate, months) * months - amount
 
 
-def print_schedule(amount, rate, months):
-    r = rate / 100 / 12
-    payment = amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
+def build_schedule(amount, rate, months):
+    """Графік погашення: (місяць, платіж, відсотки, тіло, залишок)."""
+    payment = calc_payment(amount, rate, months)
+    r = monthly_rate(rate)
     balance = amount
     rows = []
-    for i in range(1, months + 1):
+    for month in range(1, months + 1):
         interest = balance * r
         principal = payment - interest
-        balance = balance - principal
-        if balance < 0:
-            balance = 0
-        rows.append((i, round(payment, 2), round(interest, 2),
+        balance = max(balance - principal, 0)
+        rows.append((month, round(payment, 2), round(interest, 2),
                      round(principal, 2), round(balance, 2)))
+    return rows
+
+
+def print_schedule(rows):
     for row in rows:
         print("Місяць %d: платіж %.2f, відсотки %.2f, тіло %.2f, залишок %.2f" % row)
-    return rows
 
 
-def save_schedule(amount, rate, months, filename):
-    r = rate / 100 / 12
-    payment = amount * r * (1 + r) ** months / ((1 + r) ** months - 1)
-    balance = amount
-    rows = []
-    for i in range(1, months + 1):
-        interest = balance * r
-        principal = payment - interest
-        balance = balance - principal
-        if balance < 0:
-            balance = 0
-        rows.append((i, round(payment, 2), round(interest, 2),
-                     round(principal, 2), round(balance, 2)))
-    f = open(filename, "w", encoding="utf-8")
-    for row in rows:
-        f.write("%d;%.2f;%.2f;%.2f;%.2f\n" % row)
-    return rows
+def save_schedule(rows, filename):
+    with open(filename, "w", encoding="utf-8") as file:
+        for row in rows:
+            file.write("%d;%.2f;%.2f;%.2f;%.2f\n" % row)
 
 
-def check_client(age, income, has_job, credit_history, amount, months, city):
-    # функція з високою когнітивною складністю
-    result = ""
-    if age >= 18:
-        if age <= 70:
-            if has_job:
-                if income > 0:
-                    if credit_history == "good":
-                        if amount / months < income * 0.4:
-                            result = "Схвалено"
-                        else:
-                            if amount / months < income * 0.5:
-                                result = "Схвалено з поручителем"
-                            else:
-                                result = "Відмовлено"
-                    elif credit_history == "bad":
-                        if amount < 10000:
-                            if income > 20000:
-                                result = "Схвалено з поручителем"
-                            else:
-                                result = "Відмовлено"
-                        else:
-                            result = "Відмовлено"
-                    else:
-                        if amount < 50000:
-                            result = "Схвалено"
-                        else:
-                            result = "Відмовлено"
-                else:
-                    result = "Помилка: некоректні дані"
-            else:
-                result = "Відмовлено"
-        else:
-            result = "Помилка: некоректні дані"
-    else:
-        result = "Помилка: некоректні дані"
-    return result
+def decide_by_history(income, credit_history, amount, months):
+    """Рішення залежно від кредитної історії."""
+    if credit_history == "good":
+        load = amount / months
+        if load < income * MAX_LOAD_RATIO:
+            return APPROVED
+        if load < income * MAX_LOAD_RATIO_WITH_GUARANTOR:
+            return APPROVED_WITH_GUARANTOR
+        return REJECTED
+    if credit_history == "bad":
+        if amount < BAD_HISTORY_MAX_AMOUNT and income > BAD_HISTORY_MIN_INCOME:
+            return APPROVED_WITH_GUARANTOR
+        return REJECTED
+    return APPROVED if amount < NO_HISTORY_MAX_AMOUNT else REJECTED
+
+
+def check_client(age, income, has_job, credit_history, amount, months):
+    """Попереднє рішення банку щодо клієнта."""
+    if not MIN_AGE <= age <= MAX_AGE or income <= 0 or months <= 0:
+        return INVALID_DATA
+    if not has_job:
+        return REJECTED
+    return decide_by_history(income, credit_history, amount, months)
 
 
 def main():
-    amount = float(input("Сума кредиту: "))
-    rate = float(input("Річна ставка, %: "))
-    months = int(input("Термін, місяців: "))
-
-    if months is 0:
-        print("Помилка: некоректні дані")
+    try:
+        amount = float(input("Сума кредиту: "))
+        rate = float(input("Річна ставка, %: "))
+        months = int(input("Термін, місяців: "))
+        validate(amount, rate, months)
+    except ValueError:
+        print(INVALID_DATA)
         return
 
-    if amount == amount:
-        pass
+    print("Щомісячний платіж: %.2f" % calc_payment(amount, rate, months))
+    print("Переплата: %.2f" % calc_overpayment(amount, rate, months))
 
-    payment = calc_payment(amount, rate, months)
-    overpayment = calc_overpayment(amount, rate, months)
-    print("Щомісячний платіж: %.2f" % payment)
-    print("Переплата: %.2f" % overpayment)
+    rows = build_schedule(amount, rate, months)
+    print_schedule(rows)
+    save_schedule(rows, "schedule.csv")
 
-    rows = print_schedule(amount, rate, months)
-    if len(rows) >= 0:
-        save_schedule(amount, rate, months, "schedule.csv")
-
-    try:
-        status = check_client(25, 30000, True, "good", amount, months, "Odesa")
-        print("Рішення банку:", status)
-    except:
-        pass
+    status = check_client(25, 30000, True, "good", amount, months)
+    print("Рішення банку:", status)
 
 
 if __name__ == "__main__":
